@@ -1,4 +1,5 @@
-# MacBookPro13,3 on Arch Linux — hardware fixes
+# Hardware Fixes: MacBookPro13,3 on Arch Linux
+# Touchbar, Bluetooth and Sound
 
 Everything needed to bring a **15" MacBook Pro 2016 (T1, A1707 / `MacBookPro13,3`)** to
 fully working hardware on Arch. Each fix is self-contained: its own folder, its own
