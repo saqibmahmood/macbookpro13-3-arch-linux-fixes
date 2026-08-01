@@ -1,0 +1,68 @@
+diff --git i/apple-ib-tb.c w/apple-ib-tb.c
+index 3ec3a41..a4215cb 100644
+--- i/apple-ib-tb.c
++++ w/apple-ib-tb.c
+@@ -131,6 +131,15 @@ static const struct attribute_group appletb_attr_group = {
+ 	.attrs = appletb_attrs,
+ };
+ 
++/* MBP14,3: minimal MT input backport for Touch Bar 'display' mode (6.15–6.16).
++ * For 6.17+ upstream HID adds proper MT parsing; this shim remains harmless.
++ * Must be defined before appletb_device, which embeds it by value.
++ */
++struct tb_touch {
++	struct input_dev *input;
++	bool mt_inited;
++};
++
+ struct appletb_device {
+ 	bool			active;
+ 	struct device		*log_dev;
+@@ -200,14 +209,6 @@ static struct hid_driver appletb_hid_driver;
+ 
+ 
+ 
+-/* MBP14,3: minimal MT input backport for Touch Bar 'display' mode (6.15–6.16).
+- * For 6.17+ upstream HID adds proper MT parsing; this shim remains harmless.
+- */
+-struct tb_touch {
+-	struct input_dev *input;
+-	bool mt_inited;
+-};
+-
+ static int __maybe_unused tb_input_init(struct usb_interface *intf, struct tb_touch *tb)
+ {
+ 	int rc;
+diff --git i/apple-ibridge.c w/apple-ibridge.c
+index 4b1d628..fa758ef 100644
+--- i/apple-ibridge.c
++++ w/apple-ibridge.c
+@@ -239,12 +239,24 @@ int apple_ib_set_tb_mode(struct usb_device *udev, enum tb_mode mode)
+ 	dev_info(&udev->dev, "MBP14,3: switching Touch Bar to cfg=%d (%s)\n",
+ 		 target_cv, (target_cv == dcv) ? "display" : "keyboard");
+ 
+-	ret = usb_set_configuration(udev, target_cv);
++	/*
++	 * MUST be the async variant. usb_set_configuration() tears down and
++	 * rebinds every interface on this device; we are called from probe
++	 * context, where those interface locks are already held by this very
++	 * task -> self-deadlock in unkillable D state, recoverable only by
++	 * reboot. usb_driver_set_configuration() exists precisely for this
++	 * case and schedules the switch on a workqueue instead. The original
++	 * upstream code gets this right (see APPLETB_BASIC_CONFIG below).
++	 */
++	ret = usb_driver_set_configuration(udev, target_cv);
+ 	if (ret)
+-		dev_err(&udev->dev, "MBP14,3: usb_set_configuration(%d) failed: %d\n",
++		dev_err(&udev->dev, "MBP14,3: usb_driver_set_configuration(%d) failed: %d\n",
+ 			target_cv, ret);
+-	else
+-		msleep(150); /* let udev settle */
++	/*
++	 * No msleep() here: the switch is now asynchronous, so sleeping would
++	 * not "let udev settle" anyway. The device re-enumerates and this
++	 * driver is re-probed against the new config.
++	 */
+ 
+ out_unlock:
+ 	mutex_unlock(&appleib_tbmode_lock);

@@ -1,0 +1,16 @@
+[Unit]
+Description=Apple T1 Touch Bar (MacBookPro13,3)
+# The iBridge is a USB device; wait until USB enumeration has settled.
+After=systemd-udev-settle.service
+Wants=systemd-udev-settle.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/touchbar-enable.sh
+# The modules are known-good but out-of-tree; never block boot on them.
+TimeoutStartSec=60
+SuccessExitStatus=0 1
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,27 @@
+# Kernel module build output.
+# These are kernel-version specific and must never be committed - touchbar-fix.sh
+# builds them on demand from the source in 02-touchbar/appleibridge-src*/.
+*.ko
+*.o
+*.o.*
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+.*.cmd
+*.symvers
+*.order
+Module.symvers
+modules.order
+.tmp_versions/
+02-touchbar/appleibridge-src*/.*.cmd
+
+# Backups left behind by the fix scripts' --revert paths
+*.disabled
+*.disabled.*
+nvram-backup/
+
+# Editor / OS noise
+*~
+*.swp
+.DS_Store
