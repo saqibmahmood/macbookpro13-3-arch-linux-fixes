@@ -117,8 +117,8 @@ fi
 CH44=$(iw phy "$(ls /sys/class/ieee80211/ 2>/dev/null | head -1)" info 2>/dev/null \
        | grep -E '^[[:space:]]+\* 5220\.0 MHz' | head -1)
 case "$CH44" in
-	*disabled*|"") bad "2/3 ch44 disabled - regdomain $(iw reg get 2>/dev/null | awk '/^country/{print $2;exit}') blocks 5 GHz" ;;
-	*)             ok  "2/3 ch44 usable ($(iw reg get 2>/dev/null | awk '/^country/{print $2;exit}'))" ;;
+	*disabled*|"") bad "2/3 ch44 disabled - regdomain $(iw reg get 2>/dev/null | awk '/^country/{gsub(/:/,"",$2); print $2; exit}') blocks 5 GHz" ;;
+	*)             ok  "2/3 ch44 usable ($(iw reg get 2>/dev/null | awk '/^country/{gsub(/:/,"",$2); print $2; exit}'))" ;;
 esac
 # 3/3 iwd must be told to prefer 5 GHz; it defaults to 2.4
 if grep -qs 'BandModifier5GHz' /etc/iwd/main.conf; then

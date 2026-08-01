@@ -143,7 +143,9 @@ else
 	else
 		echo "WIRELESS_REGDOM=\"$REGDOM\"" >> "$REGCONF"
 	fi
-	info "2/3 regdomain -> $REGDOM (was $(grep -h WIRELESS_REGDOM "$REGCONF.bak.$STAMP" 2>/dev/null || echo unset))"
+	# anchor the grep: the stock file carries ~190 commented WIRELESS_REGDOM lines
+	prev=$(grep -h '^WIRELESS_REGDOM=' "$REGCONF.bak.$STAMP" 2>/dev/null | head -1)
+	info "2/3 regdomain -> $REGDOM (was ${prev:-unset})"
 fi
 iw reg set "$REGDOM" 2>/dev/null
 
