@@ -18,6 +18,7 @@ the T1 iBridge (`05AC:8600`) found in the Touch Bar models of both generations. 
 | [02](02-touchbar/) | **Touch Bar** — T1 iBridge, keys + display | ✅ working | `touchbar-fix.sh` | no | ⚠️ medium |
 | [03](03-bluetooth/) | **Bluetooth** — BCM20703A2 | ✅ working | `bluetooth-fix.sh` | no | low |
 | [04](04-wifi-5ghz/) | **WiFi 5 GHz** — BCM43602 | ✅ working | `wifi-5ghz-fix.sh` | no | ⚠️ medium |
+| [05](05-touchid/) | **Touch ID** — T1 Secure Enclave | ⛔ impossible | *(none — read why)* | — | — |
 
 ```bash
 ./install-prereqs.sh --dry-run   # show what's needed, install nothing
@@ -152,6 +153,7 @@ Hardware touched by these fixes:
 | Audio | Cirrus **CS8409** (+ CS42L83 on I2C), subsystem `0x106b3900` | `snd-hda-codec-cs8409` (DKMS) |
 | Touch Bar | Apple **T1 / iBridge**, USB `05AC:8600`, ACPI `APP7777` | `apple-ibridge` + `apple-ib-tb` (out-of-tree) |
 | Bluetooth | Broadcom **BCM20703A2**, UART-attached | `hci_uart_bcm` (in-tree) |
+| Touch ID | Apple **T1 Secure Enclave** via iBridge, cfg 2 iface 7 | *none — see [05](05-touchid/)* |
 | WiFi | Broadcom **BCM43602** `[14e4:43ba]` / `[106b:015a]` | `brcmfmac` (in-tree) |
 
 Two things that look related and are not: the Bluetooth and WiFi chips are both Broadcom,
@@ -162,6 +164,10 @@ that is entirely expected. Do not conflate them.
 
 ## Known-unfixable
 
+- **Touch ID.** The sensor is wired to the T1's Secure Enclave, not to the CPU; fingerprint
+  data never reaches the host. Unsupported on every Apple platform including t2linux and
+  Asahi. [05-touchid](05-touchid/) records the exact vendor-specific USB interface and why
+  decoding it still would not produce a login — read it before spending any time here.
 - **Wi-Fi 7 / MLO networks.** The BCM43602 has no WPA3-SAE support in firmware and no SAE
   offload or external-auth path in the driver, so SAE-only SSIDs fail with `EPERM`. Use the
   legacy SSID. Documented in [04-wifi-5ghz](04-wifi-5ghz/) so it is not re-investigated.
