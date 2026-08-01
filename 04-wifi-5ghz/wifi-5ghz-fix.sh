@@ -2,142 +2,186 @@
 #
 # 5 GHz WiFi fix for MacBookPro13,3 (BCM43602) on Arch.
 #
-# Problem:  iw phy lists only "Band 1:" - no 5 GHz at all, no VHT, weak 2.4 GHz signal.
-# Cause:    the chip's OTP/NVRAM is never read, so the firmware comes up believing the
-#           board is 2.4 GHz-only. It answers BRCMF_C_GET_BANDLIST with "1 band, 2.4 GHz"
-#           and reports 5 GHz bw_cap=0, so brcmfmac never even allocates a 5 GHz band.
-#           NOT regulatory - proven, see WIFI-NOTES.md.
-# Fix:      supply the missing NVRAM as /lib/firmware/brcm/brcmfmac43602-pcie.txt.
+# THREE separate things are required. The NVRAM alone is necessary but NOT sufficient -
+# it creates the 5 GHz band, it does not make it reachable.
 #
-# One-shot fix - NOT a boot service. No package owns that filename, so it persists across
-# updates. See WIFI-NOTES.md for the full analysis and provenance of the file.
+#   1. NVRAM override   -> creates Band 2 at all
+#      Without /lib/firmware/brcm/brcmfmac43602-pcie.txt the firmware reports a single
+#      2.4 GHz band (BRCMF_C_GET_BANDLIST returns count=1) and brcmfmac never even
+#      allocates a 5 GHz band.
 #
-# Usage: sudo ./wifi-5ghz-fix.sh [--revert]
+#   2. Regulatory domain -> makes the band USABLE
+#      With ccode=00/regrev=245 in the NVRAM, the firmware's CLM has no usable AE
+#      locale: under regdomain AE every 5 GHz channel reads (disabled). Under DE they
+#      are enabled at 20 dBm. Because an associated AP's country IE also sets the
+#      domain, 5 GHz was only ever enabled WHILE ALREADY ASSOCIATED - and disconnecting
+#      to change bands reverted the domain and disabled it. A chicken-and-egg that no
+#      amount of NVRAM tuning can solve.
+#
+#   3. iwd band ranking -> makes iwd actually CHOOSE 5 GHz
+#      iwd ignores BandModifier=0.0 band-disabling on this driver, but honours ranking.
+#
+# Also required, on the ACCESS POINT (this script cannot do it for you):
+#   - 5 GHz channel width <= 80 MHz. This card reports
+#     "Supported Channel Width: neither 160 nor 80+80" - a 160 MHz AP is unjoinable.
+#   - a FIXED non-DFS channel: 36, 40, 44 or 48. Channels 52-140 are marked
+#     "no IR, radar detection" and this fullmac driver can never transmit there.
+#
+# Usage: sudo ./wifi-5ghz-fix.sh [--revert] [--check]
 
 set -u
 
 SRC="$(dirname "$(readlink -f "$0")")/brcmfmac43602-pcie.txt"
 DEST=/lib/firmware/brcm/brcmfmac43602-pcie.txt
+REGCONF=/etc/conf.d/wireless-regdom
+IWDCONF=/etc/iwd/main.conf
+REGDOM="${REGDOM:-DE}"     # override: REGDOM=US sudo ./wifi-5ghz-fix.sh
 STAMP=$(date +%Y%m%d-%H%M%S 2>/dev/null || echo backup)
 
 die()  { echo "wifi-5ghz-fix: $*" >&2; exit 1; }
 info() { echo "wifi-5ghz-fix: $*"; }
+phy()  { ls /sys/class/ieee80211/ 2>/dev/null | head -1; }
+
+# ---------------------------------------------------------------- check mode
+check() {
+	local rc=0 p; p=$(phy)
+	echo "--- 1. NVRAM override"
+	[ -f "$DEST" ] && echo "  present" || { echo "  MISSING - no 5 GHz band at all"; rc=1; }
+	echo "--- 2. regulatory"
+	echo "  configured: $(grep -h '^WIRELESS_REGDOM' $REGCONF 2>/dev/null || echo unset)"
+	echo "  active    : $(iw reg get 2>/dev/null | sed -n 2p)"
+	local ch; ch=$(iw phy "$p" info 2>/dev/null | grep -E '^[[:space:]]+\* 5220\.0 MHz' | head -1 | sed 's/^[[:space:]]*//')
+	echo "  ch44      : $ch"
+	case "$ch" in *disabled*|"") echo "  ^ 5 GHz NOT usable"; rc=1 ;; esac
+	echo "--- 3. iwd ranking"
+	if grep -qs 'BandModifier5GHz' "$IWDCONF"; then
+		echo "  set: $(grep -h 'BandModifier' $IWDCONF | tr '\n' ' ')"
+	else
+		echo "  NOT set - iwd will prefer 2.4 GHz"; rc=1
+	fi
+	echo "--- result"
+	local f; f=$(iw dev wlan0 link 2>/dev/null | awk '/freq:/{print $2}')
+	case "$f" in
+		5*) echo "  associated on 5 GHz ($f MHz, $(iw dev wlan0 link | awk '/rx bitrate/{print $3" "$4}'))" ;;
+		2*) echo "  associated on 2.4 GHz ($f MHz) - 5 GHz available but not selected"; rc=1 ;;
+		*)  echo "  not associated"; rc=1 ;;
+	esac
+	return $rc
+}
+[ "${1:-}" = "--check" ] && { check; exit $?; }
 
 [ "$(id -u)" -eq 0 ] || die "must be run as root (sudo $0)"
 
 # ---------------------------------------------------------------- prerequisites
-# `iw` is NOT part of Arch's base meta. Without it every validation below reports
-# zero bands and the script would wrongly claim the fix failed.
 missing=""
 command -v iw       >/dev/null 2>&1 || missing="$missing iw"
 command -v modprobe >/dev/null 2>&1 || missing="$missing kmod"
-# The NVRAM only configures the firmware; the firmware blob itself must be present.
 [ -e /lib/firmware/brcm/brcmfmac43602-pcie.bin ] || \
-[ -e /lib/firmware/brcm/brcmfmac43602-pcie.bin.zst ] || \
-	missing="$missing linux-firmware-broadcom"
+[ -e /lib/firmware/brcm/brcmfmac43602-pcie.bin.zst ] || missing="$missing linux-firmware-broadcom"
 if [ -n "$missing" ]; then
 	echo "wifi-5ghz-fix: missing prerequisites:$missing" >&2
 	echo "  sudo pacman -S --needed$missing" >&2
-	echo "  (a WiFi client is also needed to connect: iwd, or networkmanager)" >&2
 	exit 1
 fi
 
-phy_name() { ls /sys/class/ieee80211/ 2>/dev/null | head -1; }
-
 reload() {
-	info "reloading brcmfmac (WiFi drops for ~20s) ..."
+	info "reloading brcmfmac (WiFi drops ~20s) ..."
 	modprobe -r brcmfmac_wcc 2>/dev/null
 	modprobe -r brcmfmac 2>/dev/null
 	sleep 2
 	modprobe brcmfmac || die "modprobe brcmfmac failed"
-	for _ in $(seq 1 30); do
-		[ -n "$(phy_name)" ] && break
-		sleep 1
-	done
-	sleep 3
+	for _ in $(seq 1 30); do [ -n "$(phy)" ] && break; sleep 1; done
+	sleep 4
 }
 
-# ---------------------------------------------------------------- revert mode
+# ---------------------------------------------------------------- revert
 if [ "${1:-}" = "--revert" ]; then
-	[ -e "$DEST" ] || die "nothing to revert - $DEST does not exist"
-	if owner=$(pacman -Qo "$DEST" 2>/dev/null); then
-		die "REFUSING to remove $DEST - it is owned by: $owner"
-	fi
-	mv -v "$DEST" "$DEST.disabled.$STAMP" || die "could not move $DEST"
+	[ -e "$DEST" ] && { mv -v "$DEST" "$DEST.disabled.$STAMP"; }
+	ls "$REGCONF".bak.* >/dev/null 2>&1 && cp -a "$(ls -t $REGCONF.bak.* | head -1)" "$REGCONF" \
+		&& info "restored $REGCONF"
+	ls "$IWDCONF".bak.* >/dev/null 2>&1 && cp -a "$(ls -t $IWDCONF.bak.* | head -1)" "$IWDCONF" \
+		|| rm -f "$IWDCONF"
 	reload
-	info "reverted. 5 GHz will be gone again - that is the point of --revert."
-	info "bands now: $(iw phy "$(phy_name)" info 2>/dev/null | grep -cE '^[[:space:]]+Band [0-9]')"
+	systemctl restart iwd 2>/dev/null
+	info "reverted - 5 GHz will be gone again."
 	exit 0
 fi
 
-# ---------------------------------------------------------------- sanity checks
-if ! grep -qi "MacBookPro13,3" /sys/class/dmi/id/product_name 2>/dev/null; then
-	info "WARNING: this is not a MacBookPro13,3."
-	info "         This NVRAM is board-specific (boardtype=0x61b, boardrev=0x1421)."
-	info "         On other boards it can make WiFi worse, not better."
-	read -r -p "Continue anyway? [y/N] " reply
-	[ "$reply" = "y" ] || [ "$reply" = "Y" ] || exit 1
-fi
-
-lspci -nn 2>/dev/null | grep -q "14e4:43ba" || \
-	info "WARNING: BCM43602 [14e4:43ba] not found on PCI - continuing anyway"
+# ---------------------------------------------------------------- sanity
+grep -qi "MacBookPro13,3" /sys/class/dmi/id/product_name 2>/dev/null || {
+	info "WARNING: not a MacBookPro13,3. This NVRAM is board-specific"
+	info "         (boardtype=0x61b, boardrev=0x1421)."
+	read -r -p "Continue anyway? [y/N] " r; [ "$r" = y ] || [ "$r" = Y ] || exit 1
+}
+lspci -nn 2>/dev/null | grep -q "14e4:43ba" || info "WARNING: BCM43602 not found on PCI"
 
 [ -f "$SRC" ] || die "missing payload: $SRC"
-grep -q '^aa5g=7'                   "$SRC" || die "$SRC has no aa5g=7 - wrong file"
-grep -q '^boardtype=0x61b'          "$SRC" || die "$SRC is not the 0x61b board config"
-grep -q '^swctrlmap_2g=0x02020202'  "$SRC" || die "$SRC missing the 2.4 GHz swctrlmap fix"
+grep -q '^aa5g=7'          "$SRC" || die "$SRC has no aa5g=7 - wrong file"
+grep -q '^boardtype=0x61b' "$SRC" || die "$SRC is not the 0x61b board config"
 
-# Never clobber a file a package legitimately owns.
 if [ -e "$DEST" ] && owner=$(pacman -Qo "$DEST" 2>/dev/null); then
-	die "REFUSING to overwrite $DEST - it is owned by: $owner
-    linux-firmware has started shipping this file. Compare before replacing it."
+	die "REFUSING to overwrite $DEST - owned by: $owner"
 fi
 
-# ---------------------------------------------------------------- apply
-if [ -e "$DEST" ]; then
-	if cmp -s "$SRC" "$DEST"; then
-		info "$DEST already matches the payload - reloading anyway."
+# ---------------------------------------------------------------- 1. NVRAM
+if [ -e "$DEST" ] && cmp -s "$SRC" "$DEST"; then
+	info "1/3 NVRAM already current"
+else
+	[ -e "$DEST" ] && cp -a "$DEST" "$DEST.disabled.$STAMP"
+	info "1/3 installing NVRAM -> $DEST (md5 $(md5sum "$SRC" | cut -c1-12))"
+	install -m 0644 -o root -g root "$SRC" "$DEST" || die "install failed"
+fi
+
+# ---------------------------------------------------------------- 2. regulatory
+# Applied at boot by /usr/lib/udev/rules.d/85-regulatory.rules.
+if grep -qs "^WIRELESS_REGDOM=\"$REGDOM\"" "$REGCONF"; then
+	info "2/3 regdomain already $REGDOM"
+else
+	[ -f "$REGCONF" ] && cp -a "$REGCONF" "$REGCONF.bak.$STAMP"
+	if grep -qs '^WIRELESS_REGDOM=' "$REGCONF"; then
+		sed -i "s|^WIRELESS_REGDOM=.*|WIRELESS_REGDOM=\"$REGDOM\"|" "$REGCONF"
 	else
-		info "backing up differing existing file"
-		cp -a "$DEST" "$DEST.disabled.$STAMP" || die "backup failed"
+		echo "WIRELESS_REGDOM=\"$REGDOM\"" >> "$REGCONF"
 	fi
+	info "2/3 regdomain -> $REGDOM (was $(grep -h WIRELESS_REGDOM "$REGCONF.bak.$STAMP" 2>/dev/null || echo unset))"
+fi
+iw reg set "$REGDOM" 2>/dev/null
+
+# ---------------------------------------------------------------- 3. iwd ranking
+mkdir -p /etc/iwd
+[ -f "$IWDCONF" ] && ! grep -q 'BandModifier5GHz' "$IWDCONF" && cp -a "$IWDCONF" "$IWDCONF.bak.$STAMP"
+if ! grep -qs 'BandModifier5GHz' "$IWDCONF"; then
+	printf '[Rank]\nBandModifier5GHz=10.0\nBandModifier2_4GHz=0.05\n' > "$IWDCONF"
+	info "3/3 iwd [Rank] set to prefer 5 GHz"
+else
+	info "3/3 iwd [Rank] already set"
 fi
 
-info "installing NVRAM override -> $DEST"
-info "  md5 $(md5sum "$SRC" | cut -d' ' -f1), $(stat -c%s "$SRC") bytes"
-install -m 0644 -o root -g root "$SRC" "$DEST" || die "install failed"
-
-# ---------------------------------------------------------------- reload
+# ---------------------------------------------------------------- apply + verify
 reload
+iw reg set "$REGDOM" 2>/dev/null
+systemctl restart iwd 2>/dev/null
+sleep 8
 
-PHY=$(phy_name)
-if [ -z "$PHY" ]; then
-	info "NO wireless phy came back - auto-reverting so you are not left without WiFi"
-	rm -f "$DEST"
-	reload
-	die "reverted. Investigate with: journalctl -k -b | grep brcmfmac"
+PHY=$(phy)
+[ -n "$PHY" ] || { info "NO phy came back - auto-reverting"; rm -f "$DEST"; reload; die "reverted"; }
+
+info "waiting for association (up to 60s) ..."
+for _ in $(seq 1 20); do
+	F=$(iw dev wlan0 link 2>/dev/null | awk '/freq:/{print $2}')
+	[ "${F#5}" != "$F" ] && break
+	sleep 3
+done
+
+echo
+check
+RC=$?
+echo
+if [ "$RC" -eq 0 ]; then
+	info "SUCCESS - associated on 5 GHz."
+	info "Survives reboot: NVRAM is unowned, regdomain via 85-regulatory.rules, iwd config in /etc."
+else
+	info "5 GHz not selected yet. If the AP is on a DFS channel (52-140) or 160 MHz"
+	info "width, this card cannot use it - see README.md. Undo: sudo $0 --revert"
 fi
-
-# ---------------------------------------------------------------- validate
-BANDS=$(iw phy "$PHY" info | grep -cE '^[[:space:]]+Band [0-9]')
-CH5=$(iw phy "$PHY" info | grep -cE '^[[:space:]]+\* 5[0-9]{3}\.[0-9] MHz')
-VHT=$(iw phy "$PHY" info | grep -c 'VHT Capabilities')
-
-info ""
-info "bands=$BANDS  5GHz-channels=$CH5  vht=$VHT  phy=$PHY"
-
-if [ "$BANDS" -ge 2 ] && [ "$CH5" -gt 0 ]; then
-	info "SUCCESS: 5 GHz band is present."
-	info ""
-	info "State is not proof on this machine - confirm by actually associating:"
-	info "    iwctl station wlan0 scan"
-	info "    iwctl station wlan0 get-networks"
-	info "    iw dev wlan0 link      # expect freq: 5xxx"
-	exit 0
-fi
-
-echo "wifi-5ghz-fix: 5 GHz still absent." >&2
-echo "  Check: journalctl -k -b | grep brcmfmac" >&2
-echo "  Note:  'no clm_blob available' is BENIGN and appears even when 5 GHz works." >&2
-echo "  Undo:  sudo $0 --revert" >&2
-exit 1
+exit $RC

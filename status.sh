@@ -109,9 +109,22 @@ note "confirm with: bluetoothctl --timeout 15 scan on"
 # ------------------------------------------------------------------ 04 wifi
 hdr "04  WiFi 5 GHz (BCM43602)"
 if [ -f /lib/firmware/brcm/brcmfmac43602-pcie.txt ]; then
-	ok "NVRAM override present"
+	ok "1/3 NVRAM override present"
 else
-	bad "NVRAM override missing - 5 GHz will be absent"
+	bad "1/3 NVRAM override missing - no 5 GHz band at all"
+fi
+# 2/3 regulatory: the band exists but is unusable if the domain disables it
+CH44=$(iw phy "$(ls /sys/class/ieee80211/ 2>/dev/null | head -1)" info 2>/dev/null \
+       | grep -E '^[[:space:]]+\* 5220\.0 MHz' | head -1)
+case "$CH44" in
+	*disabled*|"") bad "2/3 ch44 disabled - regdomain $(iw reg get 2>/dev/null | awk '/^country/{print $2;exit}') blocks 5 GHz" ;;
+	*)             ok  "2/3 ch44 usable ($(iw reg get 2>/dev/null | awk '/^country/{print $2;exit}'))" ;;
+esac
+# 3/3 iwd must be told to prefer 5 GHz; it defaults to 2.4
+if grep -qs 'BandModifier5GHz' /etc/iwd/main.conf; then
+	ok "3/3 iwd [Rank] prefers 5 GHz"
+else
+	bad "3/3 iwd [Rank] not set - will stay on 2.4 GHz"
 fi
 PHY=$(ls /sys/class/ieee80211/ 2>/dev/null | head -1)
 if ! command -v iw >/dev/null 2>&1; then

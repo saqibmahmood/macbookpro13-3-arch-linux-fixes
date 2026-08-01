@@ -116,7 +116,7 @@ that NVRAM sets BT-coexistence board flags.
 
 ---
 
-## The one lesson this machine taught four times
+## The one lesson this machine taught five times
 
 **Verify by exercising the hardware, not by reading state.**
 
@@ -128,11 +128,15 @@ suggested the wrong conclusion:
 - **Touch Bar** — `hci0`-style presence in sysfs proved nothing; `appletb_probe()` returns
   **silently** when `hid-sensor-hub` steals an interface. No log, no error.
 - **Bluetooth** — `hci0` was present in `rfkill` and sysfs the entire time it was broken.
-- **WiFi** — three sessions were spent on regulatory domains and a `clm_blob` warning, both
-  userspace-visible and both wrong. One debug module reload, reading what the firmware
-  actually answered, settled it in minutes.
+- **WiFi** — twice. First, a `clm_blob` warning and regulatory theories sent the
+  investigation the wrong way for days; one debug module reload settled it. Then `Band 2:`
+  appearing in `iw phy` was reported as "5 GHz works" when the band never carried a frame —
+  and four successive test harnesses returned confident FAILs while measuring nothing at
+  all, one of them by disabling the very band it was testing.
 
-Play the audio. Look at the Touch Bar. Scan for real devices. Associate to the AP.
+Play the audio. Look at the Touch Bar. Scan for real devices. Associate to the AP **and
+check the bitrate**. And before trusting a test harness, prove it can observe what it claims
+to measure — a harness that cannot fail loudly will fail quietly.
 
 ---
 
@@ -155,7 +159,7 @@ Hardware touched by these fixes:
 | Touch Bar | Apple **T1 / iBridge**, USB `05AC:8600`, ACPI `APP7777` | `apple-ibridge` + `apple-ib-tb` (out-of-tree) |
 | Bluetooth | Broadcom **BCM20703A2**, UART-attached | `hci_uart_bcm` (in-tree) |
 | Touch ID | Apple **T1 Secure Enclave** via iBridge, cfg 2 iface 7 | *none — see [05](05-touchid/)* |
-| WiFi | Broadcom **BCM43602** `[14e4:43ba]` / `[106b:015a]` | `brcmfmac` (in-tree) |
+| WiFi | Broadcom **BCM43602** `[14e4:43ba]` / `[106b:015a]` | `brcmfmac` (in-tree) + NVRAM + regdomain |
 
 Two things that look related and are not: the Bluetooth and WiFi chips are both Broadcom,
 and WiFi logs a *missing* `brcmfmac43602-pcie.Apple Inc.-MacBookPro13,3.bin` (`-2` ENOENT)

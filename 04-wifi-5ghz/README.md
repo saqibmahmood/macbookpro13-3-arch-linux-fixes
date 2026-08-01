@@ -1,19 +1,19 @@
 # 04 — WiFi 5 GHz band (BCM43602)
 
-**STATUS: RESOLVED 2026-08-01.** 5 GHz was missing because the chip's OTP/NVRAM is never
-read, so the firmware came up believing the board was 2.4 GHz-only. Fix is to supply the
-missing NVRAM as a file. Verified: `Band 2:` present, 29 × 5 GHz channels, VHT80 3 streams.
+**STATUS: RESOLVED 2026-08-01.** Associates on 5 GHz at **240–400 Mbit/s** (VHT80, 3 streams).
 
-**Bonus:** 2.4 GHz signal improved from **-73 dBm to -58 dBm** (+15 dB) — the front-end was
-being driven with the wrong control map on 2.4 GHz too. That alone should help the
-Bluetooth A2DP stutter (`../03-bluetooth/`).
+**The NVRAM file alone is necessary but NOT sufficient.** It creates the 5 GHz band; it does
+not make the band reachable. Three things are required on the laptop and two on the AP — all
+five are listed below. An earlier version of this document claimed 5 GHz worked on the
+strength of `Band 2:` appearing in `iw phy`. It did not; the band existed but never carried
+traffic. Band presence is not association.
 
 | | |
 |---|---|
 | Symptom | `iw phy` shows only `Band 1:` — no 5 GHz at all, no VHT |
 | Hardware | Broadcom **BCM43602** `[14e4:43ba]`, Apple subsystem `[106b:015a]` |
-| Root cause | Chip's OTP/NVRAM never read → firmware reports a 2.4 GHz-only board |
-| Fix | Supply the missing NVRAM as `/lib/firmware/brcm/brcmfmac43602-pcie.txt` |
+| Root cause | (1) OTP/NVRAM never read → no Band 2, **and** (2) regulatory domain leaves every 5 GHz channel `(disabled)` |
+| Fix | NVRAM override **+** regdomain **+** iwd band ranking — plus AP ≤80 MHz on a non-DFS channel |
 | Reboot | Not required |
 | Risk | Medium — changes BT-coex board flags; see the warning below |
 
@@ -46,31 +46,102 @@ sudo ./wifi-5ghz-fix.sh
 sudo ./wifi-5ghz-fix.sh --revert   # undo
 ```
 
-Manually:
-
 ```bash
-sudo install -m 0644 ./brcmfmac43602-pcie.txt \
-                     /lib/firmware/brcm/brcmfmac43602-pcie.txt
-sudo modprobe -r brcmfmac && sudo modprobe brcmfmac
+sudo ./wifi-5ghz-fix.sh --check    # report all three parts independently
+REGDOM=US sudo ./wifi-5ghz-fix.sh  # use a different regulatory domain
 ```
 
-**Persistent as-is** — `linux-firmware` does not ship this filename, so no package owns it
-and no update will remove or overwrite it. This is a **one-shot fix, not a boot service**.
+Manually — **all three steps**, none is optional:
+
+```bash
+# 1. the band
+sudo install -m 0644 ./brcmfmac43602-pcie.txt /lib/firmware/brcm/brcmfmac43602-pcie.txt
+# 2. make it usable
+sudo sed -i 's/^WIRELESS_REGDOM=.*/WIRELESS_REGDOM="DE"/' /etc/conf.d/wireless-regdom
+# 3. make iwd choose it
+printf '[Rank]\nBandModifier5GHz=10.0\nBandModifier2_4GHz=0.05\n' | sudo tee /etc/iwd/main.conf
+sudo modprobe -r brcmfmac && sudo modprobe brcmfmac && sudo systemctl restart iwd
+```
+
+**Survives reboot.** No package owns the NVRAM filename; the regdomain is applied by
+`/usr/lib/udev/rules.d/85-regulatory.rules`; the iwd config lives in `/etc`. Not a boot
+service — nothing to enable.
 
 > ⚠️ Dropping unowned files into `/lib/firmware/` is exactly what broke Bluetooth on this
 > machine (`../03-bluetooth/`). This one is deliberate and tracked. **If Bluetooth ever
 > misbehaves after this, `wifi-5ghz-fix.sh --revert` is the first thing to try** — the NVRAM
 > sets BT-coexistence board flags (`boardflags=0x10401001`).
 
+## The three parts, and why the NVRAM alone is not enough
+
+### 1. NVRAM override — creates the band
+
+Without `/lib/firmware/brcm/brcmfmac43602-pcie.txt` the firmware answers
+`BRCMF_C_GET_BANDLIST` with `count=1, WLC_BAND_2G`, so `brcmf_setup_wiphy()` never allocates
+`wiphy->bands[NL80211_BAND_5GHZ]`. No Band 2 exists at all. Full derivation below.
+
+### 2. Regulatory domain — makes the band usable ⚠️ **this is the part everyone misses**
+
+With `ccode=00` / `regrev=245` in the NVRAM, the firmware's CLM has no usable `AE` locale:
+
+```
+domain AE : * 5220.0 MHz [44] (disabled)
+domain DE : * 5220.0 MHz [44] (20.0 dBm)     <- same card, same moment, disconnected
+```
+
+An associated AP's country IE **also** sets the domain. This machine's AP advertises
+`Country: DE`, so 5 GHz was enabled *only while already associated to the 2.4 GHz radio* —
+and disconnecting in order to change bands reverted the domain to `AE` and disabled the band
+again. A chicken-and-egg that no amount of NVRAM tuning can solve, and which silently
+invalidates any test that disconnects first.
+
+Symptom to recognise: `iwd: Received error during CMD_TRIGGER_SCAN: Invalid argument (22)` —
+that is the driver rejecting a scan of frequencies it currently considers disabled.
+
+Fix: pin the domain so 5 GHz is available *before* association.
+
+```bash
+sudo sed -i 's/^WIRELESS_REGDOM=.*/WIRELESS_REGDOM="DE"/' /etc/conf.d/wireless-regdom
+```
+
+Applied at boot by `/usr/lib/udev/rules.d/85-regulatory.rules`. Use `REGDOM=US ./wifi-5ghz-fix.sh`
+to choose another. Channel 44 is permitted under `AE`, `DE`, `US` and `GB`; only the power
+ceiling differs (17 dBm under AE, 23 under DE). Setting `ccode=AE` in the NVRAM instead of
+changing the system domain is untested — see `variants/` in the session notes.
+
+### 3. iwd band ranking — makes iwd choose 5 GHz
+
+iwd **ignores** `BandModifier2_4GHz=0.0` band-disabling on this driver — it stays on 2.4 GHz
+via the `autoconnect_quick` path — but it honours ranking:
+
+```ini
+# /etc/iwd/main.conf
+[Rank]
+BandModifier5GHz=10.0
+BandModifier2_4GHz=0.05
+```
+
+## Required on the ACCESS POINT
+
+Neither is optional, and no client-side change substitutes for them.
+
+| Setting | Requirement | Why |
+|---|---|---|
+| 5 GHz width | **≤ 80 MHz** | the card reports `Supported Channel Width: neither 160 nor 80+80`. A 160 MHz AP is unjoinable, and a 160 MHz block anchored at ch44 also spans DFS channels 52–64. |
+| 5 GHz channel | **fixed 36, 40, 44 or 48** | channels 52–140 are `no IR, radar detection`; this fullmac driver can never transmit there. **Auto** can drift onto them. |
+
+Verified working here: **channel 44, 80 MHz, fixed** → 240–400 Mbit/s at −31 dBm.
+
 ### Reinstalling from scratch on a fresh system
 
 1. `sudo pacman -S --needed linux-firmware-broadcom iw` — the `brcmfmac` driver is in-tree,
    but the firmware blob lives in `linux-firmware-broadcom`, which is **not** pulled in by
    a minimal install.
-2. Copy `brcmfmac43602-pcie.txt` to `/lib/firmware/brcm/`.
-3. Reboot, or `modprobe -r brcmfmac && modprobe brcmfmac`.
+2. Run `sudo ./wifi-5ghz-fix.sh`, which does all three parts.
+3. Set the AP to **≤80 MHz** on a **fixed non-DFS channel** (36/40/44/48).
 
-That is the whole procedure. Do **not** install `broadcom-wl`/`bcmwl` — those are for
+Steps 2 and 3 are both required. Step 2 alone gives you a 5 GHz band that never carries
+traffic — which is exactly the trap this document exists to prevent. Do **not** install `broadcom-wl`/`bcmwl` — those are for
 softmac chips and do not support the 43602.
 
 ---
@@ -204,54 +275,37 @@ years: `0x...003` → 2.4 only, `0x...300` → 5 only. The real bug was the 2G m
 ## Verified result
 
 ```
-Band 1:  +  Band 2:            29 × 5 GHz channels
+Band 1: + Band 2:              29 x 5 GHz channels
+associated: 5220.0 MHz (ch44), -31 dBm
+rx / tx  : 240.0 / 364.5 MBit/s     (peak observed 400 MBit/s)
 VHT Capabilities (0x0c025820)  short GI (80 MHz), SU Beamformer/Beamformee
 VHT RX/TX MCS: 3 streams, MCS 0-9
 MAC unchanged: 00:90:4c:0d:f4:3e
-2.4 GHz signal: -73 dBm -> -58 dBm
+2.4 GHz signal: -73 dBm -> -21/-51 dBm
 ```
 
-Usable 5 GHz: channels **36–48** (UNII-1), **52–64** (UNII-2), **100–140** (UNII-2e).
-Channels **149–165 (UNII-3) are disabled** by the conservative `ccode=00 / regrev=245`
-worldwide locale in the file.
+Usable 5 GHz: **36, 40, 44, 48 only.** Channels 52-140 are `no IR, radar detection` (DFS)
+and this fullmac driver can never transmit there. 144 and 149-165 are disabled outright.
 
-**If the AP's 5 GHz SSID is on channel 149+ it will be invisible.** Either move the AP into
-36–140, or try `ccode=DE`/`regrev=0` in the NVRAM and reload. Someone in the bug thread hit
-exactly this and wrongly blamed the clm_blob.
-
----
-
-## Making iwd actually prefer 5 GHz
-
-Enabling the band is not the same as using it. This machine runs **iwd + systemd-networkd**
-(NetworkManager is inactive, `nmcli` is not installed) — use `iwctl`.
-
-iwd does not re-rank an existing association, so after applying the fix it will happily stay
-on the 2.4 GHz BSS it joined earlier. Force a re-pick:
+## Diagnosing a regression
 
 ```bash
-iwctl station wlan0 disconnect
-iwctl station wlan0 scan
-iwctl station wlan0 connect <SSID>
-iw dev wlan0 link                 # expect freq: 5xxx
+sudo ./wifi-5ghz-fix.sh --check
 ```
 
-If it keeps choosing 2.4 GHz, bias the ranking in `/etc/iwd/main.conf` (the file does not
-exist by default):
-
-```ini
-[Rank]
-BandModifier2_4GHz=0.5
-```
-
-Then `sudo systemctl restart iwd`. Per `iwd.config(5)` a value of `0.0` *disables* that band
-entirely — don't use it unless you want to lose the 2.4 GHz fallback.
-
-Useful check — which BSSes are on which band:
+Reports the three parts separately so you can see which one broke. Useful raw checks:
 
 ```bash
-sudo iw dev wlan0 scan | grep -E '^BSS|freq:|SSID:' | grep -B1 -A1 'freq: 5'
+iw reg get | sed -n 2p                                   # active domain
+iw phy phy0 info | grep '5220.0 MHz'                     # (20.0 dBm) = good, (disabled) = bad
+iw dev wlan0 link                                        # expect freq: 5xxx
+journalctl -u iwd -b | grep CMD_TRIGGER_SCAN             # EINVAL = 5 GHz disabled
+sudo iw dev wlan0 scan | grep -B2 -A1 'freq: 5'          # is the AP even on 5 GHz?
 ```
+
+⚠️ **Do not diagnose by disconnecting first.** Disconnecting drops the AP's country IE, the
+domain reverts, and 5 GHz goes `(disabled)` — so the act of testing destroys what you are
+testing. Several hours were lost to exactly this. Keep the link up, or pin the domain first.
 
 ## ⛔ Wi-Fi 7 / MLO networks will never work — do not investigate
 
@@ -280,6 +334,14 @@ Use the ordinary (non-MLO) SSID on 5 GHz — that legacy SSID is exactly what th
 broadcasts for Wi-Fi 5/6 clients. Wi-Fi 7 would need different hardware.
 
 ## Red herrings — do NOT chase these
+
+- ⚠️ **`swctrlmap_2g` / `swctrlmap_5g` / `boardflags3` FEM values.** Eleven NVRAM variants
+  were tested here against 5 GHz association. **None of them mattered.** The published
+  advice to tune these (kernel bug 193121, 2020-2026) addresses a different symptom on
+  different boards. If 5 GHz will not associate on this board, look at the regulatory
+  domain and the AP's channel width first — not the FEM maps.
+- **"Band 2 appeared, therefore 5 GHz works."** It does not follow. The band existed for
+  hours on this machine while never carrying a single frame.
 
 - **`no clm_blob available (err=-2)`** — benign, appears even now that 5 GHz works. The
   firmware carries its own channel table; it reports
@@ -322,10 +384,20 @@ Open since 2017-01-22, **status still NEW**, 98 comments, no upstream fix.
 `bugzilla.kernel.org` sits behind an Anubis proof-of-work challenge — normal fetchers get an
 access-denied page. **`curl -A 'curl/8.5.0'` passes straight through.**
 
-## Lesson (fourth time on this machine)
+## Lessons
 
-**Ask the hardware, don't infer from the layer above it.** Three sessions were spent on
-regulatory domains and the clm_blob warning — both userspace-visible, both wrong. One debug
-module reload, reading what the firmware actually answered, settled it in minutes. Same
-lesson as `../01-sound/`, `../02-touchbar/` and `../03-bluetooth/`: verify by
+**1. Ask the hardware, don't infer from the layer above it.** The BANDLIST ioctl settled in
+minutes what days of reasoning about regulatory domains and the `clm_blob` warning could not.
+
+**2. Band presence is not association.** This document claimed success for hours on the
+strength of `Band 2:` appearing. Exercise the thing: associate, and check `rx bitrate`.
+
+**3. Verify that your test harness can actually observe what it claims to measure.**
+Four successive harnesses here produced confident FAIL verdicts while measuring nothing:
+one never left 2.4 GHz because `BandModifier=0.0` is ignored on this driver; one aborted on
+a guard that was itself wrong; one called `iw scan` twice and got `-EBUSY`; one stopped iwd,
+which *disabled the band it was testing*. A harness that cannot fail loudly will fail
+quietly, and quiet failure reads exactly like a real negative result.
+
+Same lesson as `../01-sound/`, `../02-touchbar/` and `../03-bluetooth/`: verify by
 exercising the thing itself.
