@@ -169,9 +169,16 @@ sudo rfkill unblock wifi
 
 Clean audio with WiFi off ⇒ coexistence confirmed ⇒ **move WiFi to 5 GHz.**
 
-**The 5 GHz fix in `../04-wifi-5ghz/` was written for exactly this**, and it also raised
-the 2.4 GHz signal from **-73 dBm to -58 dBm**, which should help independently. Retest the
-audio after applying it.
+### ✅ Resolved — WiFi is now on 5 GHz
+
+`../04-wifi-5ghz/` was written for exactly this problem and now works: the machine
+associates on **5220 MHz (ch44) at 400 Mbit/s**, verified across a reboot. WiFi no longer
+transmits in Bluetooth's 2402–2480 MHz band at all, so the shared antenna module is no
+longer contended.
+
+If A2DP audio is still choppy with WiFi on 5 GHz, the coexistence theory is disproven and
+the remaining suspects are the PipeWire/WirePlumber buffer settings or the headset itself —
+**not** the radio. Retest before investigating further.
 
 ---
 
