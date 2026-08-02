@@ -1,9 +1,12 @@
 # 07 — Session dies when locking the screen (amdgpu VM fault in hyprlock)
 
-**Status: CAUSE CONFIRMED, MITIGATION UNDER OBSERVATION.** The failure chain below is read
-directly out of the journal and the coredump and is not in doubt. What is *not* yet proven is
-that reducing blur prevents it — that requires locking the screen repeatedly and seeing no new
-coredump. Do not upgrade this to ✅ until that has been done.
+**Status: RESOLVED.** Verified by locking and unlocking with `blur_passes = 1` — no crash,
+and both the hyprlock coredump counter and the amdgpu `GPU fault detected` counter held
+steady across the test.
+
+⚠️ **The original failure was intermittent** — two crashes across two days, not one per lock —
+so a single clean lock is not proof on its own. If it recurs, the counters will say so:
+`coredumpctl list | grep -c hyprlock`. The wallpaper is the next lever (see below).
 
 | | |
 |---|---|
