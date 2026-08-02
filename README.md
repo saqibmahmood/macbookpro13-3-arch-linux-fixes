@@ -1,17 +1,29 @@
 # Hardware Fixes: MacBookPro13,3 on Arch Linux
 
-**Sound · Touch Bar · Bluetooth · WiFi 5 GHz**
+**Sound · Touch Bar · Bluetooth · WiFi 5 GHz · Trackpad · Lock screen**
 
 Everything needed to bring a **15" MacBook Pro 2016 (T1, A1707 / `MacBookPro13,3`)** to
 fully working hardware on Arch. Each fix is self-contained: its own folder, its own
 step-by-step guide, its own script. Nothing here is monolithic — apply only what you need.
 
-All four fixes are **applied and verified working**, and survive a reboot.
+Fixes **01–04 are applied and verified working**, and survive a reboot.
+
+Fixes **06 and 07 are new and NOT yet verified.** Their root causes are confirmed — both are
+settled by evidence you can reproduce, not by guesswork — but neither has been exercised long
+enough to earn a ✅. Each folder says exactly what remains to be proven. Given how many times
+this machine has punished reading state instead of exercising hardware (see below), they stay
+🧪 until someone types on it and locks it.
 
 Most of this applies to the whole T1 generation — the WiFi and sound fixes are known to
 work on `MacBookPro13,1`/`13,2`/`13,3` and `14,1`/`14,2`/`14,3`; the Touch Bar fix targets
 the T1 iBridge (`05AC:8600`) found in the Touch Bar models of both generations. It will
 **not** help T2 machines (2018+), which mainline already supports.
+
+Two of them have different reach. The **trackpad** fix ([06](06-trackpad/)) is not
+Mac-model-specific at all — it applies to *any* machine using the `applespi` driver,
+including the 12" MacBook and T2 models, because the cause is a vendor ID the driver never
+sets. The **lock screen** fix ([07](07-hyprlock-gpu-crash/)) only concerns the 15" models
+that have the discrete AMD GPU (`13,3`/`14,3`); the 13" models have no `amdgpu` to fault.
 
 | # | Fix | Status | Script | Reboot | Risk |
 |---|---|---|---|---|---|
@@ -20,11 +32,15 @@ the T1 iBridge (`05AC:8600`) found in the Touch Bar models of both generations. 
 | [03](03-bluetooth/) | **Bluetooth** — BCM20703A2 | ✅ working | `bluetooth-fix.sh` | no | low |
 | [04](04-wifi-5ghz/) | **WiFi 5 GHz** — BCM43602 | ✅ working | `wifi-5ghz-fix.sh` | no | ⚠️ medium |
 | [05](05-touchid/) | **Touch ID** — T1 Secure Enclave | ⛔ impossible | *(none — read why)* | — | — |
+| [06](06-trackpad/) | **Trackpad palm rejection** — Apple SPI touchpad | 🧪 unverified | `palm-rejection-fix.sh` | no | low |
+| [07](07-hyprlock-gpu-crash/) | **Lock screen crash** — amdgpu VM fault in hyprlock | 🧪 unverified | `hyprlock-blur-fix.sh` | no | low |
+
+✅ exercised on real hardware · 🧪 cause confirmed, fix not yet exercised · ⛔ not possible
 
 ```bash
 ./install-prereqs.sh --dry-run   # show what's needed, install nothing
 ./install-prereqs.sh             # install it
-./status.sh                      # read-only: check all four, changes nothing
+./status.sh                      # read-only: check every fix, changes nothing
 ```
 
 ---
@@ -160,6 +176,8 @@ Hardware touched by these fixes:
 | Bluetooth | Broadcom **BCM20703A2**, UART-attached | `hci_uart_bcm` (in-tree) |
 | Touch ID | Apple **T1 Secure Enclave** via iBridge, cfg 2 iface 7 | *none — see [05](05-touchid/)* |
 | WiFi | Broadcom **BCM43602** `[14e4:43ba]` / `[106b:015a]` | `brcmfmac` (in-tree) + NVRAM + regdomain |
+| Trackpad | Apple **SPI touchpad**, bus `spi`, vendor `0x06CB` — keyboard reports `0x0000` | `applespi` (in-tree) + libinput quirk |
+| GPU | Intel **HD 530** `[8086:191b]` + AMD **Radeon Pro 45x/460** `[1002:67ef]` | `i915` + `amdgpu` (both in-tree) |
 
 Two things that look related and are not: the Bluetooth and WiFi chips are both Broadcom,
 and WiFi logs a *missing* `brcmfmac43602-pcie.Apple Inc.-MacBookPro13,3.bin` (`-2` ENOENT)

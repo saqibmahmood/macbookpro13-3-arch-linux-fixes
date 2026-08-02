@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Read-only health check for all four MacBookPro13,3 hardware fixes.
+# Read-only health check for every MacBookPro13,3 fix in this repo.
 # CHANGES NOTHING. Safe to run any time, as a normal user.
 #
 # Usage: ./status.sh
@@ -150,6 +150,85 @@ elif [ -n "$PHY" ]; then
 else
 	bad "no wireless phy found"
 fi
+
+# ------------------------------------------------------------------ 06 trackpad
+hdr "06  Trackpad palm rejection (Apple SPI)"
+KBD_VENDOR=$(grep -B2 'Name="Apple SPI Keyboard"' /proc/bus/input/devices 2>/dev/null \
+             | grep -o 'Vendor=[0-9a-f]\+' | head -1 | cut -d= -f2)
+KBD_EVENT=$(grep -A4 'Name="Apple SPI Keyboard"' /proc/bus/input/devices 2>/dev/null \
+            | grep -o 'event[0-9]\+' | head -1)
+if [ -z "$KBD_EVENT" ]; then
+	bad "no Apple SPI Keyboard - is applespi loaded?"
+else
+	ok "keyboard at /dev/input/$KBD_EVENT (vendor 0x${KBD_VENDOR:-????})"
+fi
+# The quirk may have been added by hand, so match on content, not on our markers.
+QF=/etc/libinput/local-overrides.quirks
+if [ -f "$QF" ] \
+   && grep -qE '^[[:space:]]*MatchName[[:space:]]*=[[:space:]]*Apple SPI Keyboard[[:space:]]*$' "$QF" \
+   && grep -qE '^[[:space:]]*AttrKeyboardIntegration[[:space:]]*=[[:space:]]*internal[[:space:]]*$' "$QF"; then
+	ok "keyboard-internal quirk present in $QF"
+else
+	bad "no Apple SPI Keyboard quirk in $QF - disable-while-typing cannot engage"
+fi
+if have libinput "libinput's own verdict" libinput-tools; then
+	if [ -n "$KBD_EVENT" ] \
+	   && libinput quirks list "/dev/input/$KBD_EVENT" 2>/dev/null | grep -q 'AttrKeyboardIntegration=internal'; then
+		ok "libinput applies AttrKeyboardIntegration=internal"
+	else
+		bad "libinput does NOT apply AttrKeyboardIntegration to the keyboard"
+	fi
+	if [ "$(id -u)" -eq 0 ]; then
+		DWT=$(libinput list-devices 2>/dev/null | awk '/Apple SPI Touchpad/,/^$/' \
+		      | awk -F: '/Disable-w-typing/{gsub(/^[[:space:]]+/,"",$2); print $2}')
+		case "${DWT:-}" in
+			enabled)  ok "Disable-w-typing: enabled" ;;
+			disabled) bad "Disable-w-typing: disabled - quirk present but not taking effect; re-login?" ;;
+			*)        note "could not read Disable-w-typing" ;;
+		esac
+	else
+		note "run as root to also read 'Disable-w-typing'"
+	fi
+fi
+note "a re-login is required after adding the quirk - libinput classifies at device init"
+note "state is not proof - type a paragraph with your palms resting normally"
+
+# ------------------------------------------------------------------ 07 hyprlock
+hdr "07  Lock screen / amdgpu VM fault"
+HL=$HOME/.config/hypr/hyprlock.conf
+if [ -f "$HL" ]; then
+	BP=$(grep -E '^[[:space:]]*blur_passes[[:space:]]*=' "$HL" | head -1 \
+	     | sed 's/.*=[[:space:]]*//' | tr -d '[:space:]')
+	if [ -z "$BP" ]; then
+		note "no blur_passes set in hyprlock.conf (hyprlock default is 2)"
+	elif [ "$BP" -le 1 ] 2>/dev/null; then
+		ok "blur_passes = $BP (reduced)"
+	else
+		bad "blur_passes = $BP - this is what faulted the GPU; see 07-hyprlock-gpu-crash/"
+	fi
+else
+	skip "hyprlock.conf not found at $HL"
+fi
+PANEL=""
+for m in /sys/class/drm/card*-eDP-*/modes; do
+	[ -e "$m" ] && PANEL=$(head -1 "$m" 2>/dev/null) && break
+done
+BGP=$(grep -E '^[[:space:]]*path[[:space:]]*=' "$HL" 2>/dev/null | head -1 | sed 's/.*=[[:space:]]*//')
+BGP=${BGP/#\~/$HOME}
+if [ -n "$BGP" ] && [ -e "$BGP" ] && command -v identify >/dev/null 2>&1; then
+	BGD=$(identify -format '%wx%h' "$BGP" 2>/dev/null)
+	BGW=${BGD%x*}; PW=${PANEL%x*}
+	if [ -n "${BGW:-}" ] && [ -n "${PW:-}" ] && [ "$BGW" -gt "$PW" ] 2>/dev/null; then
+		note "wallpaper $BGD vs panel $PANEL - oversized, blur does wasted work"
+	else
+		ok "wallpaper $BGD vs panel $PANEL"
+	fi
+fi
+NCORE=$(coredumpctl list --no-pager 2>/dev/null | grep -c hyprlock)
+NFAULT=$(journalctl --no-pager 2>/dev/null | grep -c "GPU fault detected")
+note "hyprlock coredumps so far: ${NCORE:-0}   amdgpu GPU faults: ${NFAULT:-0}"
+note "these are counters, not pass/fail - record them, lock 5+ times, re-run"
+note "state is not proof - actually lock the screen"
 
 # ------------------------------------------------------------------ summary
 hdr "Summary"
