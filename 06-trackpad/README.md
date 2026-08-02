@@ -1,9 +1,9 @@
 # 06 — Trackpad palm rejection (Apple SPI touchpad)
 
-**Status: ROOT CAUSE CONFIRMED — fix not yet exercised on this machine.** The device
-inspection below is reproducible and settles *why* it is broken. Typing on the machine with
-the quirk in place is what will settle whether it is fixed. Do not upgrade this to ✅ until
-that has been done.
+**Status: RESOLVED.** Verified by typing on the machine with palms resting where they
+normally rest — the cursor no longer jumps or steals focus mid-sentence. `libinput
+list-devices` reports `Disable-w-typing: enabled` once the quirk is in place **and the
+session has been restarted**; the re-login is not optional.
 
 | | |
 |---|---|

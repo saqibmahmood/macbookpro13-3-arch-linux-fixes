@@ -6,13 +6,8 @@ Everything needed to bring a **15" MacBook Pro 2016 (T1, A1707 / `MacBookPro13,3
 fully working hardware on Arch. Each fix is self-contained: its own folder, its own
 step-by-step guide, its own script. Nothing here is monolithic — apply only what you need.
 
-Fixes **01–04 are applied and verified working**, and survive a reboot.
-
-Fixes **06 and 07 are new and NOT yet verified.** Their root causes are confirmed — both are
-settled by evidence you can reproduce, not by guesswork — but neither has been exercised long
-enough to earn a ✅. Each folder says exactly what remains to be proven. Given how many times
-this machine has punished reading state instead of exercising hardware (see below), they stay
-🧪 until someone types on it and locks it.
+All six fixes are **applied and verified working** — each one exercised on the hardware, not
+merely reported as healthy by sysfs — and they survive a reboot.
 
 Most of this applies to the whole T1 generation — the WiFi and sound fixes are known to
 work on `MacBookPro13,1`/`13,2`/`13,3` and `14,1`/`14,2`/`14,3`; the Touch Bar fix targets
@@ -32,10 +27,10 @@ that have the discrete AMD GPU (`13,3`/`14,3`); the 13" models have no `amdgpu` 
 | [03](03-bluetooth/) | **Bluetooth** — BCM20703A2 | ✅ working | `bluetooth-fix.sh` | no | low |
 | [04](04-wifi-5ghz/) | **WiFi 5 GHz** — BCM43602 | ✅ working | `wifi-5ghz-fix.sh` | no | ⚠️ medium |
 | [05](05-touchid/) | **Touch ID** — T1 Secure Enclave | ⛔ impossible | *(none — read why)* | — | — |
-| [06](06-trackpad/) | **Trackpad palm rejection** — Apple SPI touchpad | 🧪 unverified | `palm-rejection-fix.sh` | no | low |
-| [07](07-hyprlock-gpu-crash/) | **Lock screen crash** — amdgpu VM fault in hyprlock | 🧪 unverified | `hyprlock-blur-fix.sh` | no | low |
+| [06](06-trackpad/) | **Trackpad palm rejection** — Apple SPI touchpad | ✅ working | `palm-rejection-fix.sh` | no | low |
+| [07](07-hyprlock-gpu-crash/) | **Lock screen crash** — amdgpu VM fault in hyprlock | ✅ working | `hyprlock-blur-fix.sh` | no | low |
 
-✅ exercised on real hardware · 🧪 cause confirmed, fix not yet exercised · ⛔ not possible
+✅ exercised on real hardware · ⛔ not possible
 
 ```bash
 ./install-prereqs.sh --dry-run   # show what's needed, install nothing
