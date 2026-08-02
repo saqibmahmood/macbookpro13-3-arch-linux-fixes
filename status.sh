@@ -113,13 +113,26 @@ if [ -f /lib/firmware/brcm/brcmfmac43602-pcie.txt ]; then
 else
 	bad "1/3 NVRAM override missing - no 5 GHz band at all"
 fi
-# 2/3 regulatory: the band exists but is unusable if the domain disables it
-CH44=$(iw phy "$(ls /sys/class/ieee80211/ 2>/dev/null | head -1)" info 2>/dev/null \
-       | grep -E '^[[:space:]]+\* 5220\.0 MHz' | head -1)
-case "$CH44" in
-	*disabled*|"") bad "2/3 ch44 disabled - regdomain $(iw reg get 2>/dev/null | awk '/^country/{gsub(/:/,"",$2); print $2; exit}') blocks 5 GHz" ;;
-	*)             ok  "2/3 ch44 usable ($(iw reg get 2>/dev/null | awk '/^country/{gsub(/:/,"",$2); print $2; exit}'))" ;;
-esac
+# 2/3 regulatory. NOTE: do NOT read the '(disabled)' flags from `iw phy info`.
+# brcmfmac carries its own per-phy regulatory domain (`iw reg get` prints a
+# phy#N block separate from the global one), and the per-channel flags do not
+# reflect it - this card reports EVERY 5 GHz channel as '(disabled)' while
+# actively associated on one at 400 Mbit/s. Reading those flags produced a
+# confident FAIL on a working system. Ask what the radio is DOING instead.
+WLDEV=$(ls /sys/class/net/ 2>/dev/null | grep -E '^wl' | head -1)
+LINKFREQ=$(iw dev "${WLDEV:-wlan0}" link 2>/dev/null | awk '/freq:/{print int($2); exit}')
+PHY5=$(iw reg get 2>/dev/null | awk '/^phy#/{p=1} p&&/\(5[0-9][0-9][0-9]/{c++} END{print c+0}')
+GLOB5=$(iw reg get 2>/dev/null | awk '/^global/{g=1} /^phy#/{g=0} g&&/\(5[0-9][0-9][0-9]/{c++} END{print c+0}')
+REGC=$(iw reg get 2>/dev/null | awk '/^country/{gsub(/:/,"",$2); print $2; exit}')
+if [ -n "${LINKFREQ:-}" ] && [ "$LINKFREQ" -ge 5000 ] 2>/dev/null; then
+	ok "2/3 associated on 5 GHz right now (${LINKFREQ} MHz) - definitive"
+elif [ "${PHY5:-0}" -gt 0 ]; then
+	ok "2/3 the phy's own regdomain permits 5 GHz ($PHY5 range(s))"
+elif [ "${GLOB5:-0}" -gt 0 ]; then
+	note "2/3 global regdomain ${REGC:-?} permits 5 GHz, but the phy advertises none"
+else
+	bad "2/3 no 5 GHz in either the phy or global (${REGC:-?}) regulatory domain"
+fi
 # 3/3 iwd must be told to prefer 5 GHz; it defaults to 2.4
 if grep -qs 'BandModifier5GHz' /etc/iwd/main.conf; then
 	ok "3/3 iwd [Rank] prefers 5 GHz"
@@ -229,6 +242,56 @@ NFAULT=$(journalctl --no-pager 2>/dev/null | grep -c "GPU fault detected")
 note "hyprlock coredumps so far: ${NCORE:-0}   amdgpu GPU faults: ${NFAULT:-0}"
 note "these are counters, not pass/fail - record them, lock 5+ times, re-run"
 note "state is not proof - actually lock the screen"
+
+# ------------------------------------------------------------------ 08 mkinitcpio
+hdr "08  Kernel updates (mkinitcpio hooks)"
+ROOTFS=$(findmnt -no FSTYPE / 2>/dev/null)
+ok "root filesystem is ${ROOTFS:-unknown}"
+# Effective HOOKS: mkinitcpio.conf, then conf.d in sorted order. '=' replaces, '+=' appends.
+EH=$(grep -hE '^[[:space:]]*HOOKS=' /etc/mkinitcpio.conf 2>/dev/null | tail -1 \
+     | sed 's/^[[:space:]]*HOOKS=(//; s/)[[:space:]]*$//')
+for f in $(ls /etc/mkinitcpio.conf.d/*.conf 2>/dev/null | sort); do
+	while IFS= read -r l; do
+		case "$l" in
+			*HOOKS+=\(*) EH="$EH $(printf '%s' "$l" | sed 's/.*HOOKS+=(//; s/)[[:space:]]*$//')" ;;
+			*HOOKS=\(*)  EH=$(printf '%s' "$l" | sed 's/.*HOOKS=(//; s/)[[:space:]]*$//') ;;
+		esac
+	done < <(grep -E '^[[:space:]]*HOOKS\+?=' "$f" 2>/dev/null)
+done
+MISS=""
+for h in $EH; do
+	[ -e "/usr/lib/initcpio/install/$h" ] || [ -e "/etc/initcpio/install/$h" ] || MISS="$MISS $h"
+done
+if [ -z "$MISS" ]; then
+	ok "all listed hooks have install scripts - mkinitcpio can build"
+else
+	bad "HOOKS names hooks with no install script:$MISS"
+	case "$ROOTFS" in
+		btrfs) note "root IS btrfs - install it, do NOT strip: pacman -S limine-mkinitcpio-hook" ;;
+		*)     note "root is $ROOTFS - see 08-mkinitcpio-hooks/ to strip btrfs-overlayfs" ;;
+	esac
+fi
+# A stale image is the symptom users actually notice; /boot is often root-only.
+if [ -r /boot ]; then
+	NEWEST_K=0; OLDEST_IMG=""
+	for k in /boot/vmlinuz-*; do
+		[ -e "$k" ] || continue
+		t=$(stat -c %Y "$k" 2>/dev/null); [ "${t:-0}" -gt "$NEWEST_K" ] && NEWEST_K=$t
+	done
+	for img in /boot/EFI/Linux/*.efi /boot/initramfs-*.img; do
+		[ -e "$img" ] || continue
+		t=$(stat -c %Y "$img" 2>/dev/null)
+		[ "${t:-0}" -lt "$NEWEST_K" ] && OLDEST_IMG="$OLDEST_IMG $(basename "$img")"
+	done
+	if [ -n "$OLDEST_IMG" ]; then
+		bad "image(s) older than the newest kernel:$OLDEST_IMG - rerun: sudo mkinitcpio -P"
+	else
+		ok "boot images are newer than the kernels"
+	fi
+else
+	skip "image freshness (/boot is root-only here - re-run with sudo)"
+fi
+note "a clean 'sudo mkinitcpio -P' is the only real proof"
 
 # ------------------------------------------------------------------ summary
 hdr "Summary"

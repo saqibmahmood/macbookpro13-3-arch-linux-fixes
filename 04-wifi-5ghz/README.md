@@ -342,6 +342,23 @@ broadcasts for Wi-Fi 5/6 clients. Wi-Fi 7 would need different hardware.
   domain and the AP's channel width first — not the FEM maps.
 - **"Band 2 appeared, therefore 5 GHz works."** It does not follow. The band existed for
   hours on this machine while never carrying a single frame.
+- ⚠️ **`(disabled)` in `iw phy info` — and its inverse.** This card reports **every** 5 GHz
+  channel as `(disabled)` while *actively associated on one at 400 Mbit/s*:
+
+  ```
+  $ iw phy phy0 info | grep 5200
+          * 5200.0 MHz [40] (disabled)      <-- the channel currently carrying the link
+  $ iw dev wlan0 link
+          freq: 5200.0
+          rx bitrate: 400.0 MBit/s
+  ```
+
+  The reason is that `iw reg get` returns **two** domains — a global one and a per-`phy#`
+  one — and the per-channel flags printed by `iw phy info` do not reflect the phy's own
+  domain. `status.sh` used to read those flags and reported a confident **FAIL on a fully
+  working system**. It now asks what the radio is *doing* (`iw dev … link`) and only falls
+  back to the regulatory domains. Same lesson as the band-2 trap, arriving from the opposite
+  direction.
 
 - **`no clm_blob available (err=-2)`** — benign, appears even now that 5 GHz works. The
   firmware carries its own channel table; it reports
