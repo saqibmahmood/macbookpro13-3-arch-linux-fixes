@@ -1,12 +1,12 @@
 # Hardware Fixes: MacBookPro13,3 on Arch Linux
 
-**Sound · Touch Bar · Bluetooth · WiFi 5 GHz · Trackpad · Lock screen**
+**Sound · Touch Bar · Bluetooth · WiFi 5 GHz · Trackpad · Lock screen · Kernel updates**
 
 Everything needed to bring a **15" MacBook Pro 2016 (T1, A1707 / `MacBookPro13,3`)** to
 fully working hardware on Arch. Each fix is self-contained: its own folder, its own
 step-by-step guide, its own script. Nothing here is monolithic — apply only what you need.
 
-All six fixes are **applied and verified working** — each one exercised on the hardware, not
+All seven fixes are **applied and verified working** — each one exercised on the hardware, not
 merely reported as healthy by sysfs — and they survive a reboot.
 
 Most of this applies to the whole T1 generation — the WiFi and sound fixes are known to
@@ -19,6 +19,9 @@ Mac-model-specific at all — it applies to *any* machine using the `applespi` d
 including the 12" MacBook and T2 models, because the cause is a vendor ID the driver never
 sets. The **lock screen** fix ([07](07-hyprlock-gpu-crash/)) only concerns the 15" models
 that have the discrete AMD GPU (`13,3`/`14,3`); the 13" models have no `amdgpu` to fault.
+The **kernel update** fix ([08](08-mkinitcpio-hooks/)) is not Mac-specific either — it hits
+any Omarchy install on a non-btrfs root, on any hardware, and its script branches on your
+actual filesystem rather than assuming ext4.
 
 | # | Fix | Status | Script | Reboot | Risk |
 |---|---|---|---|---|---|
@@ -29,6 +32,7 @@ that have the discrete AMD GPU (`13,3`/`14,3`); the 13" models have no `amdgpu` 
 | [05](05-touchid/) | **Touch ID** — T1 Secure Enclave | ⛔ impossible | *(none — read why)* | — | — |
 | [06](06-trackpad/) | **Trackpad palm rejection** — Apple SPI touchpad | ✅ working | `palm-rejection-fix.sh` | no | low |
 | [07](07-hyprlock-gpu-crash/) | **Lock screen crash** — amdgpu VM fault in hyprlock | ✅ working | `hyprlock-blur-fix.sh` | no | low |
+| [08](08-mkinitcpio-hooks/) | **Kernel updates fail** — stray `btrfs-overlayfs` hook | ✅ working | `mkinitcpio-hooks-fix.sh` | no | low |
 
 ✅ exercised on real hardware · ⛔ not possible
 
@@ -127,7 +131,7 @@ that NVRAM sets BT-coexistence board flags.
 
 ---
 
-## The one lesson this machine taught five times
+## The one lesson this machine taught eight times
 
 **Verify by exercising the hardware, not by reading state.**
 
@@ -143,7 +147,17 @@ suggested the wrong conclusion:
   investigation the wrong way for days; one debug module reload settled it. Then `Band 2:`
   appearing in `iw phy` was reported as "5 GHz works" when the band never carried a frame —
   and four successive test harnesses returned confident FAILs while measuring nothing at
-  all, one of them by disabling the very band it was testing.
+  all, one of them by disabling the very band it was testing. Then a **fifth** time, from the
+  opposite direction: `status.sh` read the `(disabled)` flags out of `iw phy info` and failed
+  a link that was carrying 400 Mbit/s at that exact moment.
+- **Trackpad** — `disable_while_typing` was `true` the whole time it did nothing, and
+  `Disable-w-typing: enabled` is still only state. The proof is typing with your palms down.
+- **Lock screen** — the backtrace says `SIGABRT` in hyprlock, which reads as a hyprlock bug.
+  It is Mesa deliberately killing the process, three layers after the actual fault. The
+  kernel log had the real cause and was two lines away.
+- **Kernel updates** — `/etc/mkinitcpio.conf` showed a perfectly valid `HOOKS=` line. The
+  effective list came from a drop-in that replaced it, and named a hook that did not exist.
+  Reading the obvious file gave the wrong answer.
 
 Play the audio. Look at the Touch Bar. Scan for real devices. Associate to the AP **and
 check the bitrate**. And before trusting a test harness, prove it can observe what it claims
@@ -173,6 +187,7 @@ Hardware touched by these fixes:
 | WiFi | Broadcom **BCM43602** `[14e4:43ba]` / `[106b:015a]` | `brcmfmac` (in-tree) + NVRAM + regdomain |
 | Trackpad | Apple **SPI touchpad**, bus `spi`, vendor `0x06CB` — keyboard reports `0x0000` | `applespi` (in-tree) + libinput quirk |
 | GPU | Intel **HD 530** `[8086:191b]` + AMD **Radeon Pro 45x/460** `[1002:67ef]` | `i915` + `amdgpu` (both in-tree) |
+| Boot | **ext4** root on LUKS, 300 MB vfat ESP, **unified kernel images** | `limine` + `mkinitcpio` |
 
 Two things that look related and are not: the Bluetooth and WiFi chips are both Broadcom,
 and WiFi logs a *missing* `brcmfmac43602-pcie.Apple Inc.-MacBookPro13,3.bin` (`-2` ENOENT)
