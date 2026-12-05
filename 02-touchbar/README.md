@@ -1,7 +1,6 @@
 # 02 — Touch Bar (T1 iBridge, USB 05AC:8600)
 
-**Status: RESOLVED.** Keys **and** display working on both `7.1.4-arch1-1` and
-`6.18.39-1-lts`.
+**Status: RESOLVED.** Keys **and** display working on `7.1.4-arch1-1`, `6.18.39-1-lts` and `7.3.6-11-omarchy`.
 
 | | |
 |---|---|
@@ -101,6 +100,8 @@ the API drift, and adds `tb_mode` / `prefer_apple_ib` parameters.
 `touchbar-fixes.patch`; the patched source is in **`src/`** — a single tree, because fix 4
 removed the `LINUX_VERSION_CODE` gate and every kernel now compiles identical code.
 
+Kernel 7.3 needs one more code change, fix 6 below. It is in `src/` and in the patch too.
+
 ### Fix 1 — `struct tb_touch` used before it is defined
 
 ```
@@ -181,6 +182,17 @@ complains.
 **Fix:** unbind it and hand it to `apple-ibridge-hid`. `touchbar-enable.sh` does this
 automatically, polling because the USB re-enumeration is asynchronous and the device names
 are not stable immediately after load.
+
+### Fix 6 — kernel 7.3 removed `struct acpi_driver`
+
+```
+apple-ibridge.c:1083:15: error: variable 'appleib_driver' has initializer but incomplete type
+apple-ibridge.c:1084:10: error: 'struct acpi_driver' has no member named 'name'
+```
+
+`apple-ibridge` registered itself with `module_acpi_driver()`. Kernel 7.3 removed `struct acpi_driver`, so the module no longer compiles.
+
+**Fix:** register it as a platform driver that matches `APP7777` through `acpi_match_table`. The ACPI core already creates the platform device `APP7777:00`, and the driver now binds to it. Probe and remove take the `platform_device`, the `SOCW` method is looked up through `ACPI_HANDLE(dev)`, and suspend/resume read the driver data with `dev_get_drvdata()`. The same source still compiles on 6.18-lts. The modalias stays `acpi*:APP7777:*`, so the DKMS warning above still applies.
 
 ---
 
